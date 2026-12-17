@@ -122,10 +122,15 @@ def main():
         check(cli['summary'] == expected and len(cli['shards']) == 1, 'CLI mismatch')
         version = inside('python', '--version')
         task_id = client.call('/api/status')['tasks'][0]['id']
+        # SQLite holds the shard. The CLI merges its raw counters and latency samples.
+        original = client.call('/api/tasks/' + task_id)
+        check(original['status'] == 'completed' and
+              original['result']['summary']['shard']['job'] == cli['job'], 'Unexpected shard')
         compose('down', '--timeout', '3')
         compose('up', '-d', '--wait', '--wait-timeout', '100')
         saved = client.call('/api/tasks/' + task_id)
-        check(saved['result']['summary'] == expected, 'Lost task after recreating containers')
+        check(saved['status'] == 'completed' and saved['result'] == original['result'],
+              'Lost shard after recreating containers')
     with cluster(fault=True) as (compose, _, client):
         recovery = exercise(compose, client, source, expected)
     report = dict(topology='single-host Compose, 2 x 1 slot, rules', runtime=version,
