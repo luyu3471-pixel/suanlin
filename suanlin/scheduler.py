@@ -1,67 +1,13 @@
 """Shared policy selection. Deadlines are server-clock absolute timestamps."""
 import random
-import time
+from .costs import (cost_key, cost_profile, estimate_ms, reserve, service_ms,
+                    text_units, workload_cost)
 from .business import features
 
-POLICIES = {"ai": "Qwen AI 调度", "smart": "联合调度", "fixed": "固定单节点", "round_robin": "轮询分配", "random": "随机分配"}
+POLICIES = {"adaptive": "自适应", "shortest": "最短队列", "ai": "Qwen AI 调度", "smart": "联合调度", "fixed": "固定单节点", "round_robin": "轮询分配", "random": "随机分配"}
 
-def workload_cost(task):
-    spec = task['payload']['workload']
-    if 'input' in spec:
-        return spec['kind'] + ':files', max(1, task.get('payload_bytes', 0) / 1024)
-    return spec['kind'], spec['units']
-
-
-def cost_key(task, node):
-    name = workload_cost(task)[0] if task['payload'].get('workload') else 'text'
-    return name + ':' + str(node.get('capacity',1))
-
-def cost_profile(task, node):
-    cost = service_ms(task,node)
-    stats = node.get('cost_stats',{}).get(cost_key(task,node),{})
-    deviation = stats.get('relative_error',.35)
-    return {'service_ms':round(cost,2),'conservative_ms':round(cost*(1+2*deviation),2),
-            'samples':stats.get('samples',0),'capacity':node.get('capacity',1)}
-
-def text_units(payload):
-    return max(1.0, sum(len(x) for x in payload['events']) / 32)
-
-
-def service_ms(task, node):
-    payload = task["payload"]
-    compute = (node.get('text_ms_per_unit', .2) * text_units(payload)
-               + node.get('hash_ms_per_unit', 25) * payload.get('compute_loops', 0) / 20000)
-    if 'capacity' not in node and 'text_ms_per_unit' not in node:
-        # Preserve the original interface for external simulation profiles.
-        units = max(1, len(payload['events'])) + payload.get('compute_loops', 0) / 20000
-        compute = max(1.0, node.get('ms_per_unit', 20) * units)
-    if payload.get('workload'):
-        spec=payload['workload']
-        name, units = workload_cost(task)
-        defaults = ({'log_analysis':.2,'document_search':.4,'archive':1.2} if 'input' in spec
-                    else {'log_analysis':.02,'document_search':.4,'archive':.08})
-        compute = node.get('business_ms_per_unit',{}).get(name,defaults[spec['kind']]) * units
-    resources = node.get('resources', {})
-    if time.time() - (node.get('resources_at') or 0) < 15:
-        cpu = resources.get('cpu_percent', 0)
-        total, available = resources.get('memory_total_gib', 0), resources.get('memory_available_gib', 0)
-        pressure = max(0, cpu - 85) / 100
-        if total and available / total < .1: pressure += .5
-        compute *= 1 + pressure
-    transfer = task.get("payload_bytes", 0) * 8 / max(0.1, node.get("bandwidth_mbps", 100)) / 1000
-    overhead = max(node.get('overhead_ms', 0), node.get('rtt_ms', 1))
-    return max(1.0, compute * 1.15 + overhead + transfer)
-
-
-def estimate_ms(task, node, now):
-    ready = min(node['_slots']) if node.get('_slots') else node.get('busy_until', now)
-    return max(0.0, ready - now) * 1000 + service_ms(task, node)
-
-
-def reserve(task, node, now):
-    """Reserve a virtual slot for each earlier queued task, without leasing it."""
-    index = min(range(len(node['_slots'])), key=node['_slots'].__getitem__)
-    node['_slots'][index] = max(now, node['_slots'][index]) + service_ms(task, node) / 1000
+# P0 10 MiB: (2280.314 - 1299.845) / 54 shards, rounded down.
+LOCAL_MARGIN_MS = 18
 
 
 def simulate_plan(tasks, nodes, now, assignments=None):
@@ -148,6 +94,20 @@ def choose(task, nodes, now, policy="smart", turn=0, rng=None):
     if not eligible_nodes:
         return None
     eligible_nodes.sort(key=lambda n: n["id"])
+    if policy == "shortest":
+        def depth(node):
+            return (len(node.get('active_tasks', {})) + node.get('_reserved', 0)) / node.get('capacity', 1), node['id']
+        return min(eligible_nodes, key=depth)
+    if policy == "adaptive":
+        best = min(eligible_nodes, key=lambda n: estimate_ms(task, n, now))
+        threshold = min(estimate_ms(task, best, now) + LOCAL_MARGIN_MS,
+                        (task['deadline_at'] - now) * 1000)
+        idle = [n for n in eligible_nodes if min(n.get('_slots') or [now]) <= now
+                and estimate_ms(task, n, now) <= threshold]
+        if idle:
+            return min(idle, key=lambda n: (n.get('mode') != 'same_host',
+                                            estimate_ms(task, n, now), n['id']))
+        return best
     if policy == "fixed":
         requested = task.get("fixed_worker_id")
         return next((n for n in eligible_nodes if n["id"] == requested), None) if requested else eligible_nodes[0]

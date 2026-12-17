@@ -119,6 +119,10 @@ class Handler(BaseHTTPRequestHandler):
                     if archive is None:
                         return self.send(404, {"error": "此任务没有可下载的压缩包"})
                     return self.send(200, archive, "application/zip", {"Content-Disposition": 'attachment; filename="redacted.zip"'})
+                if path.startswith("/api/tasks/") and path.endswith("/trace"):
+                    task = self.store.task(path.split("/")[3])
+                    return self.send(200, {k: task.get(k) for k in
+                        ("id", "status", "policy", "created_at", "finished_at", "trace", "dispatch")})
                 if path.startswith("/api/tasks/"):
                     return self.send(200, self.store.task(path.rsplit("/", 1)[-1]))
                 if path == "/api/experiments":
@@ -170,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(count, int):
                     raise InputError("任务数量应为整数")
                 policy = data.get("policy", "ai" if self.store.ai else "smart")
-                if policy not in ("ai", "smart", "fixed", "round_robin", "random"):
+                if policy not in ("ai", "smart", "fixed", "round_robin", "random", "adaptive", "shortest"):
                     raise InputError("无效调度策略")
                 tasks = [self.store.submit({"name": f"合成巡检事件 {i + 1:02d}", "events": [DEMO_EVENTS[i % len(DEMO_EVENTS)]], "compute_loops": 250000 + (i % 3) * 100000, "deadline_ms": 5000,
                                             "policy": policy, "privacy": "local_only"}) for i in range(count)]

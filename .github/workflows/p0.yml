@@ -21,6 +21,7 @@ jobs:
       - run: python -B -m unittest discover -s tests -v
       - run: python -B -m tools.p0_bench --sizes 1 --rounds 1 --fault --output tmp/ci.json
       - run: python -B -m tools.p0_archive --output tmp/archive.json
+      - run: python -B -m tools.p1_bench --rounds 1 --output tmp/scheduling.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -28,6 +29,7 @@ jobs:
           path: |
             tmp/ci.json
             tmp/archive.json
+            tmp/scheduling.json
           if-no-files-found: error
   archive-comparison:
     needs: rules

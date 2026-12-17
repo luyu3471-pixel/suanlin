@@ -9,7 +9,8 @@ import urllib.parse
 import urllib.request
 from .scheduler import estimate_ms, reserve, eligible, service_ms, cost_profile
 from .business import features
-from .planning import normalize, replay, repair, queue_key
+from .planning import normalize, replay, repair, queue_key, compare_batch
+from .decisions import needs_model
 
 
 def plan(rows, node_info, *, snapshot_id=None, timeout=3, feedback=None):
@@ -117,7 +118,8 @@ class AIScheduler:
 
     def select_tasks(self, now):
         nodes = self.store.candidates(now)
-        queued = sorted((t for t in self.store.tasks.values() if t['status']=='queued' and t['policy']=='ai'),
+        queued = sorted((t for t in self.store.tasks.values() if t['status']=='queued'
+                         and needs_model(t, nodes, self.model_seconds, now)),
                         key=lambda t:(t['deadline_at'],t['created_at'],t['id']))
         urgent_deadline = min((t['deadline_at'] for t in queued if not t.get('scheduler_decision') and
                               any(eligible(t,n) for n in nodes)), default=float('inf'))
@@ -143,7 +145,7 @@ class AIScheduler:
             if now<t.get('planning_retry_at',0): continue
             ready.append(t)
         limit = 2 if ready and ready[0]['deadline_at']-now < self.model_seconds+.5 else 8
-        return ready[:limit]
+        return [t for t in ready if t['policy'] == ready[0]['policy']][:limit]
 
     @staticmethod
     def node_signature(n):
@@ -157,6 +159,8 @@ class AIScheduler:
             selected_tasks = self.select_tasks(now)
             if not selected_tasks: return
             tasks = copy.deepcopy(selected_tasks)
+            adaptive = tasks[0]['policy'] == 'adaptive'
+            initial_time = now
             nodes = self.planning_nodes(now,{t['id'] for t in tasks})
             snapshot = secrets.token_hex(8)
             known_task_ids = set(store.tasks)
@@ -221,7 +225,7 @@ class AIScheduler:
             pending=[store.tasks[t['id']] for t in tasks if store.tasks[t['id']]['status']=='queued' and
                      store.tasks[t['id']].get('revision',0)==versions[t['id']]]
             # Wall-clock timestamps can tie or move backwards while the model runs.
-            new_urgent=any(t['status']=='queued' and t['policy']=='ai' and t['id'] not in known_task_ids and
+            new_urgent=any(t['status']=='queued' and t['policy'] in ('ai','adaptive') and t['id'] not in known_task_ids and
                            t['deadline_at']<min(x['deadline_at'] for x in tasks) and
                            any(eligible(t,n) for n in store.candidates(now)) for t in store.tasks.values())
             if store.plan_revision!=plan_revision or new_urgent:
@@ -229,10 +233,23 @@ class AIScheduler:
                 self.wake.set(); return
             fresh=self.planning_nodes(now,{t['id'] for t in pending})
             changed_nodes={n['id'] for n in fresh if node_versions.get(n['id'])!=self.node_signature(n)}
-            if any(v['worker_id'] in changed_nodes for v in proposal.values()):
+            invalidated = any(v['worker_id'] in changed_nodes for v in proposal.values())
+            if invalidated and not adaptive:
                 for t in pending: t['planning_retry_at']=now+.1
                 self.wake.set(); return
-            choices,timeline,violations=repair(pending,fresh,now,proposal)
+            metrics = {}
+            if adaptive:
+                if invalidated or len(pending) != len(tasks):
+                    error = 'snapshot_changed'
+                if duration > timeout:
+                    error = 'TimeoutError'
+                if not error:
+                    _, error, metrics = compare_batch(tasks, nodes, initial_time, proposal, duration*1000)
+                choices, fresh_error, _ = compare_batch(pending, fresh, now, {} if error else proposal, 0)
+                error = error or fresh_error
+                timeline, violations = replay(pending, fresh, now, choices)
+            else:
+                choices,timeline,violations=repair(pending,fresh,now,proposal)
             decisions={}; revision=store.plan_revision+1
             for t in pending:
                 choice=choices.get(t['id']); times=timeline.get(t['id'])
@@ -242,7 +259,7 @@ class AIScheduler:
                 original=proposal.get(t['id']); changed=original!=choice
                 node=next(n for n in fresh if n['id']==choice['worker_id'])
                 decisions[t['id']]={'source':'rules_fallback' if error else ('qwen_guarded' if changed else 'qwen'),
-                    **choice,'model_worker_id':original.get('worker_id') if original else None,
+                    **choice,**metrics,'model_worker_id':original.get('worker_id') if original else None,
                     'model_order':original.get('order') if original else None,'model_ms':round(duration*1000,2),
                     'reason':error or ('constraint_repair' if changed else ('model_revision' if revised else 'model_assignment')),
                     'at':now,'snapshot_id':snapshot,'plan_revision':revision,'node_session':node['session'],

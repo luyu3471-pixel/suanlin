@@ -1,5 +1,22 @@
 """Shared executable queue and independent plan replay. All times are server times."""
 from .scheduler import eligible, service_ms
+from .scheduler import LOCAL_MARGIN_MS, simulate_plan
+
+
+def compare_batch(tasks, nodes, now, proposal, planning_ms):
+    """Replay the same queue twice. Rules could start before model inference."""
+    baseline, score = simulate_plan(tasks, nodes, now)
+    rules = normalize(baseline, sorted(tasks, key=lambda t: (t['deadline_at'], t['created_at'])))
+    timeline, violations = replay(tasks, nodes, now + planning_ms / 1000, proposal)
+    proposed_ms = max(((v['finish_at']-now)*1000 for v in timeline.values()), default=0)
+    metrics = dict(baseline_ms=round(score['makespan_ms'], 2), proposal_ms=round(proposed_ms, 2))
+    if len(timeline) != len(tasks):
+        return rules, 'invalid_proposal', metrics
+    if len(violations) > score['deadline_misses'] or (
+            len(violations) == score['deadline_misses'] and
+            proposed_ms + LOCAL_MARGIN_MS >= score['makespan_ms']):
+        return rules, 'insufficient_gain', metrics
+    return proposal, None, metrics
 
 
 def queue_key(task):

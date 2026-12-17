@@ -9,7 +9,7 @@ import time
 from urllib import request, error
 import uuid
 
-from .practical import MAX_INPUT_BYTES, log_summary
+from .practical import MAX_INPUT_BYTES, log_summary, analyze
 
 
 class Client:
@@ -171,7 +171,7 @@ def main():
     parser.add_argument('file', type=Path)
     parser.add_argument('--url', default='http://127.0.0.1:8765')
     parser.add_argument('--token-file', type=Path, default=Path('.local/access_token'))
-    parser.add_argument('--policy', choices=['smart', 'round_robin', 'ai'], default='smart')
+    parser.add_argument('--policy', choices=['smart', 'round_robin', 'ai', 'shortest', 'adaptive'], default='smart')
     parser.add_argument('--window', type=int, default=6)
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--kib', type=int, default=192)
@@ -181,9 +181,16 @@ def main():
         print(f'{job} 已完成 {done} / 已发送 {sent}', file=sys.stderr)
 
     try:
-        client = Client(args.url, args.token_file.read_text(encoding='utf-8-sig').strip())
-        report = submit(client, args.file, policy=args.policy, window=args.window,
-                        limit=args.kib * 1024, timeout=args.timeout, progress=show)
+        if args.policy == 'adaptive' and args.file.stat().st_size <= 10 * 1024**2:
+            if args.file.suffix.lower() not in ('.txt', '.log'):
+                raise ValueError('仅支持 .txt 和 .log')
+            source = {'files': [{'name': 'input.log', 'text': args.file.read_text(encoding='utf-8-sig')}]}
+            report = dict(job=uuid.uuid4().hex, route='local_scan', shards=[],
+                          summary=analyze(source, lambda *_: None))
+        else:
+            client = Client(args.url, args.token_file.read_text(encoding='utf-8-sig').strip())
+            report = submit(client, args.file, policy=args.policy, window=args.window,
+                            limit=args.kib * 1024, timeout=args.timeout, progress=show)
     except KeyboardInterrupt:
         sys.exit('已请求取消在途任务')
     except (ValueError, RuntimeError, OSError) as exc:

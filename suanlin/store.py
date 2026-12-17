@@ -17,10 +17,11 @@ from .business import validate as validate_workload, KINDS
 from .scheduler import choose, estimate_ms, reserve, service_ms, text_units, POLICIES, eligible
 from .scheduler import cost_key, node_block_reason, workload_cost
 from .planning import queue_key
+from .leases import LeaseManager, LEASE_SECONDS, MAX_ATTEMPTS
+from .decisions import begin_attempt, close_attempt, recent_activity, needs_model, preview
 
 OFFLINE_SECONDS = 10
-LEASE_SECONDS = 25
-MAX_ATTEMPTS = 3
+
 
 class InputError(ValueError):
     pass
@@ -30,7 +31,7 @@ def number(value, name, minimum, maximum):
         raise InputError(f"{name} 必须在 {minimum} 到 {maximum} 之间")
     return value
 
-class Store:
+class Store(LeaseManager):
     def __init__(self, directory):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -63,6 +64,7 @@ class Store:
             if t['status'] in ('queued','running'):
                 t.pop('scheduler_decision',None)
             if t["status"] == "running":
+                close_attempt(t, "restart", time.time())
                 exhausted = t["attempts"] >= MAX_ATTEMPTS
                 t.update(status="failed" if exhausted else "queued", lease=None, worker_id=None,
                          finished_at=time.time() if exhausted else None,
@@ -253,37 +255,6 @@ class Store:
                             n['active_tasks'][t['id']]=time.time()+max(.25,elapsed*(total-done)/done)
             return {"ok": True, "draining": n["draining"], 'cancel_tasks':cancel}
 
-    def recover(self, now):
-        with self.lock:
-            for task in self.tasks.values():
-                self.expire(task, now)
-
-    def expire(self, t, now):
-        """Called under self.lock. The lease interval excludes its end."""
-        if t['status'] not in ('cancelled', 'running') or now < t.get('lease_until', 0):
-            return
-        node = self.workers.get(t.get('worker_id'))
-        if node and t['id'] in node['active_tasks']:
-            self.release(node, t['id'])
-        if t['status'] == 'cancelled':
-            return
-        retry = t['attempts'] < MAX_ATTEMPTS
-        t.pop('scheduler_decision', None)
-        t.pop('progress', None)
-        t.update(status="queued" if retry else "failed", lease=None, worker_id=None,
-                 desired_worker=None, finished_at=None if retry else now,
-                 error="节点租约到期，任务已重排" if retry else "重试次数已耗尽")
-        self.save("tasks", t)
-        self.event("recovery", f"任务 {t['id']} 租约到期，状态 {t['status']}")
-
-    def release(self, node, task_id):
-        node.setdefault('active_tasks', {}).pop(task_id, None)
-        node['busy_task'] = next(iter(node['active_tasks']), None)
-        node['busy_until'] = min(node['active_tasks'].values(), default=0)
-        self.save('workers', node)
-        with self.changed:
-            self.changed.notify_all()
-
     def poll(self, data):
         wait = number(data.get('wait_seconds', 0), '长轮询等待秒数', 0, 2)
         end = time.monotonic() + wait
@@ -318,10 +289,11 @@ class Store:
                 # worker. Polling frequency must not bias either baseline.
                 desired_id = t.get("desired_worker")
                 desired = next((x for x in candidates if x["id"] == desired_id and eligible(t,x)), None)
-                if t['policy'] == 'ai':
+                if t['policy'] in ('ai', 'adaptive'):
                     decision = t.get('scheduler_decision')
-                    fastest_service = min((service_ms(t, option) for option in candidates if eligible(t,option)), default=0) if not decision else 0
-                    decision_budget = self.ai.budget(t,candidates,now) if self.ai else 0
+                    adaptive = t['policy'] == 'adaptive'
+                    wants_model = needs_model(t, candidates, self.ai.model_seconds if self.ai else 5, now)
+                    decision_budget = self.ai.budget(t,candidates,now) if self.ai and wants_model else 0
                     if not decision and self.ai and now - t['created_at'] < decision_budget and t['deadline_at'] - now > .1:
                         self.ai.wake.set()
                         hint = choose(t, candidates, now, 'smart')
@@ -329,19 +301,25 @@ class Store:
                         continue
                     if not decision:
                         decision = {'source': 'rules_fallback', 'reason': 'decision_wait_budget' if self.ai else 'model_disabled', 'at': now, 'model_ms': 0}
+                        if adaptive and not wants_model:
+                            decision.update(source='adaptive', reason='low_overhead')
+                        if t.get('planning_started_at') and decision['reason'] == 'decision_wait_budget':
+                            decision['model_ms'] = round((now - t['planning_started_at']) * 1000, 2)
                         t['scheduler_decision'] = decision
                     model_decision = decision['source'] in ('qwen', 'qwen_guarded') or bool(decision.get('plan_revision'))
                     desired = next((x for x in candidates if x['id']==decision.get('worker_id') and eligible(t,x) and (not decision.get('node_session') or decision['node_session']==x.get('session'))), None) if model_decision else None
                     if not desired:
                         if model_decision:
-                            if self.ai and decision.get('plan_revision'):
+                            if self.ai and decision.get('plan_revision') and not adaptive:
                                 t['revision']=t.get('revision',0)+1
                                 t.pop('scheduler_decision',None)
                                 t['created_plan_after']=now
                                 self.ai.wake.set()
                                 continue
+                            decision.pop('plan_revision', None)
+                            decision.pop('worker_id', None)
                             decision.update(source='rules_fallback', reason='node_no_longer_eligible')
-                        desired = choose(t, candidates, now, 'smart')
+                        desired = choose(t, candidates, now, 'adaptive' if adaptive else 'smart')
                     elif not decision.get('plan_revision') and len(desired.get('active_tasks', {})) >= desired.get('capacity', 1):
                         alternative = choose(t, candidates, now, 'smart')
                         if alternative and alternative['id'] != desired['id'] and len(alternative.get('active_tasks', {})) < alternative.get('capacity', 1):
@@ -361,12 +339,13 @@ class Store:
                         reserve(t, desired, now)
                     continue
                 predicted = service_ms(t, n)
-                if t['policy']=='ai':
+                if t['policy'] in ('ai', 'adaptive'):
                     t['scheduler_decision']['wait_ms'] = round((now-t['created_at'])*1000, 2)
                     t['scheduler_decision']['selected_worker'] = n['id']
                 t.update(status="running", started_at=now, worker_id=n["id"], lease=secrets.token_urlsafe(24),
                          lease_until=now + LEASE_SECONDS, attempts=t["attempts"] + 1, predicted_ms=predicted, error=None)
                 t['revision']=t.get('revision',0)+1
+                begin_attempt(t, candidates, n, now, self.tasks)
                 n.setdefault('active_tasks', {})[t['id']] = now + predicted / 1000
                 n.update(busy_task=next(iter(n['active_tasks'])), busy_until=min(n['active_tasks'].values()))
                 self.save("tasks", t)
@@ -391,10 +370,12 @@ class Store:
                 return {"accepted": False, "reason": "already_finished"}
             result = data.get("result")
             error = data.get("error")
-            if error: t.pop('scheduler_decision', None)
             if error:
                 if not isinstance(error, str) or len(error) > 1000:
                     raise InputError("无效的错误消息")
+                close_attempt(t, 'error', time.time())
+                t.pop('scheduler_decision', None)
+                t.pop('progress', None)
                 t.update(status="queued" if t["attempts"] < MAX_ATTEMPTS else "failed", error=error,
                          lease=None, worker_id=None, desired_worker=None, finished_at=time.time() if t["attempts"] >= MAX_ATTEMPTS else None)
             else:
@@ -435,6 +416,7 @@ class Store:
                 n["ms_per_unit"] = max(0.001, n["ms_per_unit"] * .65 + compute_ms / units * .35)
                 n["completed"] += 1
                 now = time.time()
+                close_attempt(t, "completed", now, compute_ms)
                 t.update(status="completed", result=result, finished_at=now, latency_ms=round((now - t["created_at"]) * 1000, 3),
                          deadline_met=now <= t["deadline_at"], lease=None)
             self.release(n, t['id'])
@@ -451,6 +433,7 @@ class Store:
             if t["status"] in ("queued", "running"):
                 t['revision']=t.get('revision',0)+1
                 t.update(status="cancelled", finished_at=time.time())
+                close_attempt(t, "cancelled", t["finished_at"])
                 self.save("tasks", t)
                 self.event("cancel", f"任务 {task_id} 已取消")
             return self.public_task(t, True)
@@ -476,7 +459,7 @@ class Store:
     def public_task(t, detail=False):
         excluded = {"lease", "lease_until", "desired_worker"}
         if not detail:
-            excluded.update(("payload", "result"))
+            excluded.update(("payload", "result", "trace"))
         public = copy.deepcopy({k: v for k, v in t.items() if k not in excluded})
         if detail:
             spec = public.get('payload', {}).get('workload')
@@ -511,6 +494,7 @@ class Store:
                 if bucket is not None and len(bucket['recent']) < 3:
                     bucket['recent'].append(copy.deepcopy({k: task[k] for k in topology_keys if k in task}))
             return {"server_time": now, "version": __version__, "capabilities": {"file_workloads": True}, "ai_scheduler": dict(self.ai.status) if self.ai else {"enabled": False}, "nodes": nodes, "tasks": [self.public_task(t) for t in tasks[:200]],
+                    "activity": recent_activity(tasks),
                     "topology": {"node_tasks": node_tasks, "recent_limit": 3},
                     "counts": {s: sum(t["status"] == s for t in tasks) for s in ("queued", "running", "completed", "failed", "cancelled")},
                     "metrics": {"total": len(tasks), "completed": len(done), "deadline_rate": sum(t.get("deadline_met", False) for t in done) / len(tasks) if tasks else None,
@@ -529,7 +513,8 @@ class Store:
         candidates = [node for node, reason in zip(nodes,reasons) if reason is None]
         free = sum(len(node.get('active_tasks',{})) < node.get('capacity',1) for node in candidates)
         if candidates:
-            reason = ('busy' if not free else 'planning' if task['policy'] == 'ai' and self.ai
+            reason = ('busy' if not free else 'planning' if self.ai
+                      and needs_model(task, candidates, self.ai.model_seconds, time.time())
                       and not task.get('scheduler_decision') else 'dispatch')
         else:
             reason = next((key for key in ('memory','unsupported','untrusted','paused') if key in reasons), 'offline')
@@ -543,6 +528,8 @@ class Store:
             public = self.public_task(t, True)
             if t['status'] == 'queued':
                 public['dispatch'] = self.dispatch_status(t)
+                now = time.time()
+                public['dispatch']['candidates'] = preview(t, self.candidates(now), now)
             return public
 
     @staticmethod
