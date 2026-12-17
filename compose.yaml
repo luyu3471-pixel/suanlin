@@ -1,0 +1,43 @@
+x-worker: &worker
+  image: ${COMPOSE_PROJECT_NAME}-suanlin:local
+  pull_policy: never
+  depends_on:
+    coordinator:
+      condition: service_healthy
+  volumes:
+    - credentials:/keys:ro
+  healthcheck:
+    test: ["CMD", "python", "-m", "tools.container_runtime", "probe"]
+    interval: 5s
+    timeout: 4s
+    retries: 6
+    start_period: 8s
+
+services:
+  coordinator:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME}-suanlin:local
+    ports:
+      - "127.0.0.1:${SUANLIN_PORT:-8765}:8765"
+    volumes:
+      - data:/state
+      - credentials:/keys
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/api/health',timeout=3).close()"]
+      interval: 4s
+      timeout: 4s
+      retries: 8
+  worker-a:
+    <<: *worker
+    environment:
+      NODE_ID: worker-a
+    command: ["python", "-m", "tools.container_runtime", "work"]
+  worker-b:
+    <<: *worker
+    environment:
+      NODE_ID: worker-b
+    command: ["python", "-m", "tools.container_runtime", "work"]
+
+volumes:
+  data:
+  credentials:

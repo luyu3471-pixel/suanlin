@@ -3,3 +3,4 @@
 *.png binary
 *.mp4 binary
 *.zip binary
+examples/office.txt text eol=lf

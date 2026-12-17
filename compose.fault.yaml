@@ -1,0 +1,4 @@
+# Only for the isolated P2 exercise. Hold the first worker inside execution.
+services:
+  worker-a:
+    command: ["python", "-m", "tools.container_runtime", "hold"]

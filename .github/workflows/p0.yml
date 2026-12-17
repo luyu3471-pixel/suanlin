@@ -1,8 +1,23 @@
-name: P0
+name: Engineering checks
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -B -m tools.verify_p1
+      - run: python -B -m tools.p2_accept
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2-compose
+          path: tmp/compose.json
+          if-no-files-found: error
   rules:
     strategy:
       fail-fast: false

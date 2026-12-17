@@ -1,0 +1,8 @@
+2026-12-17T10:00:01 service=gate status=200 latency_ms=8 OK
+2026-12-17T10:00:02 service=printer status=504 latency_ms=980 ERROR timeout
+2026-12-17T10:00:03 service=gate status=200 latency_ms=12 OK
+2026-12-17T10:00:04 service=badge status=503 latency_ms=450 WARN 读卡异常
+2026-12-17T10:00:05 service=printer status=200 latency_ms=30 OK
+2026-12-17T10:00:06 service=gate status=200 latency_ms=11 OK
+2026-12-17T10:00:07 service=badge status=200 latency_ms=21 OK
+2026-12-17T10:00:08 service=printer status=502 latency_ms=620 ERROR 上游超时

@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!suanlin/*.py
+!web/*.js
+!web/*.css
+!web/*.html
+!web/*.svg
+!results/simulation_summary.json
+!examples/office.txt
+!tools/container_runtime.py
+**/__pycache__
+**/*.pyc
