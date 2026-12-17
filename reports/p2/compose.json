@@ -1,0 +1,75 @@
+{
+  "topology": "single-host Compose, 2 x 1 slot, rules",
+  "runtime": "Python 3.11.18",
+  "sha256": "021608ab3a6ff808234f5eefac0aae8ad4ac6affbe366ee163a18734fe81577c",
+  "cli_equal": true,
+  "recovery": {
+    "task": "4e9afeaad0d4",
+    "offline_observed": true,
+    "summary_equal": true,
+    "attempts": [
+      {
+        "attempt": 1,
+        "worker": "worker-a",
+        "state": "expired",
+        "actual_ms": 27112.078
+      },
+      {
+        "attempt": 2,
+        "worker": "worker-b",
+        "state": "completed",
+        "actual_ms": 16.538
+      }
+    ]
+  },
+  "summary": {
+    "records": 8,
+    "abnormal": 3,
+    "status_counts": {
+      "200": 5,
+      "502": 1,
+      "503": 1,
+      "504": 1
+    },
+    "alerts": {
+      "error": 2,
+      "timeout": 1,
+      "warn": 1,
+      "异常": 1,
+      "超时": 1
+    },
+    "affected": [
+      {
+        "name": "printer",
+        "count": 2
+      },
+      {
+        "name": "badge",
+        "count": 1
+      }
+    ],
+    "p95_latency_ms": 980.0,
+    "latency_samples": 8,
+    "examples": [
+      {
+        "line": 2,
+        "status": 504,
+        "service": "printer",
+        "excerpt": "2026-12-17T10:00:02 service=printer status=504 latency_ms=980 ERROR timeout"
+      },
+      {
+        "line": 4,
+        "status": 503,
+        "service": "badge",
+        "excerpt": "2026-12-17T10:00:04 service=badge status=503 latency_ms=450 WARN 读卡异常"
+      },
+      {
+        "line": 8,
+        "status": 502,
+        "service": "printer",
+        "excerpt": "2026-12-17T10:00:08 service=printer status=502 latency_ms=620 ERROR 上游超时"
+      }
+    ]
+  },
+  "cleanup_verified": true
+}
