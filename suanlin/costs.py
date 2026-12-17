@@ -5,7 +5,11 @@ import time
 def workload_cost(task):
     spec = task['payload']['workload']
     if 'input' in spec:
-        return spec['kind'] + ':files', max(1, task.get('payload_bytes', 0) / 1024)
+        kib = max(1, task.get('payload_bytes', 0) / 1024)
+        # Tiny logs have a high fixed parsing cost. Do not extrapolate it to large shards.
+        if spec['kind'] == 'log_analysis':
+            return 'log_analysis:files:' + ('small' if kib <= 16 else 'large'), kib
+        return spec['kind'] + ':files', kib
     return spec['kind'], spec['units']
 
 

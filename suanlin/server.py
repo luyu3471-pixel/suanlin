@@ -120,9 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(404, {"error": "此任务没有可下载的压缩包"})
                     return self.send(200, archive, "application/zip", {"Content-Disposition": 'attachment; filename="redacted.zip"'})
                 if path.startswith("/api/tasks/") and path.endswith("/trace"):
-                    task = self.store.task(path.split("/")[3])
-                    return self.send(200, {k: task.get(k) for k in
-                        ("id", "status", "policy", "created_at", "finished_at", "trace", "dispatch")})
+                    return self.send(200, self.store.task_trace(path[len("/api/tasks/"):-len("/trace")]))
                 if path.startswith("/api/tasks/"):
                     return self.send(200, self.store.task(path.rsplit("/", 1)[-1]))
                 if path == "/api/experiments":

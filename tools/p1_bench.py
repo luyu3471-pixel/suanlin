@@ -93,6 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=5)
+    parser.add_argument('--seed', type=int, default=94700)
     parser.add_argument('--url')
     parser.add_argument('--token-file', type=Path)
     parser.add_argument('--fixed', default='a')
@@ -116,7 +117,7 @@ def main():
             for case in CASES:
                 trials = []
                 for i in range(args.rounds+1):
-                    seed = 73100 + i
+                    seed = args.seed + i
                     tasks = list(inputs(case, seed))
                     digest = sha256(json.dumps(tasks, sort_keys=True).encode()).hexdigest()
                     start = (i-1) % len(MODES)

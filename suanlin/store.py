@@ -293,7 +293,7 @@ class Store(LeaseManager):
                     decision = t.get('scheduler_decision')
                     adaptive = t['policy'] == 'adaptive'
                     wants_model = needs_model(t, candidates, self.ai.model_seconds if self.ai else 5, now)
-                    decision_budget = self.ai.budget(t,candidates,now) if self.ai and wants_model else 0
+                    decision_budget = self.ai.budget(t,candidates,now) if self.ai and wants_model and not decision else 0
                     if not decision and self.ai and now - t['created_at'] < decision_budget and t['deadline_at'] - now > .1:
                         self.ai.wake.set()
                         hint = choose(t, candidates, now, 'smart')
@@ -531,6 +531,20 @@ class Store(LeaseManager):
                 now = time.time()
                 public['dispatch']['candidates'] = preview(t, self.candidates(now), now)
             return public
+
+    def task_trace(self, task_id):
+        """Read diagnostics without copying the user's input or computed artifacts."""
+        with self.lock:
+            task = self.tasks.get(task_id)
+            if not task:
+                raise InputError('任务不存在')
+            view = {k: task.get(k) for k in ('id', 'status', 'policy', 'created_at', 'finished_at')}
+            view['trace'] = copy.deepcopy(task.get('trace', []))
+            if task['status'] == 'queued':
+                now = time.time()
+                view['dispatch'] = self.dispatch_status(task)
+                view['dispatch']['candidates'] = preview(task, self.candidates(now), now)
+            return view
 
     @staticmethod
     def archive_bytes(result):

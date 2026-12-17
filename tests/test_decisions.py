@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from suanlin.ai_scheduler import AIScheduler
+from suanlin.costs import workload_cost
 from suanlin.inference import run_task
 from suanlin.log_job import Client
 from suanlin.planning import compare_batch
@@ -132,6 +133,7 @@ class DecisionTests(unittest.TestCase):
                 self.assertIn('payload', client.call(path))
                 view = client.call(path + '/trace')
                 self.assertEqual(view['id'], task['id'])
+                self.assertEqual(view['trace'], [])
                 self.assertNotIn('private-example', json.dumps(view))
                 self.assertIn('activity', client.call('/api/status'))
             finally:
@@ -139,3 +141,12 @@ class DecisionTests(unittest.TestCase):
                 thread.join()
                 server.server_close()
                 server.store.db.close()
+
+    def test_short_log_calibration_does_not_scale_to_large_file(self):
+        def cost(size):
+            return workload_cost(dict(payload_bytes=size, payload=dict(
+                workload={'kind': 'log_analysis', 'input': {}})))
+
+        self.assertNotEqual(cost(1024)[0], cost(120*1024)[0])
+        self.assertEqual(cost(16384)[0], cost(1024)[0])
+        self.assertEqual(cost(16385)[0], cost(120*1024)[0])
