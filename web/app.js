@@ -256,9 +256,9 @@ const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const paths = {grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',nodes:'M8 3h8v6H8z M2 15h8v6H2z M14 15h8v6h-8z M12 9v3 M6 15v-3h12v3',layers:'m12 3 10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5',chart:'M4 3v18h18 M8 16v-4 M13 16V8 M18 16V5',book:'M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3z M12 6v16',code:'m8 7-5 5 5 5 M16 7l5 5-5 5 M14 3l-4 18',plus:'M12 5v14 M5 12h14',arrow:'M5 19 19 5 M6 5h13v13',clock:'M12 8v5l4 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',check:'m5 12 4 4L19 6',activity:'M2 12h5l3-8 4 16 3-8h5',server:'M4 3h16v7H4z M4 14h16v7H4z M7 7h1 M7 18h1 M12 7h5 M12 18h5',monitor:'M3 3h18v13H3z M12 16v5 M8 21h8',shield:'m12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z m-4 10 3 3 5-6',download:'M12 3v12 m-5-5 5 5 5-5 M4 17v4h16v-4',info:'M12 10v7 M12 7h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',play:'m8 4 12 8-12 8z'};
 const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] || paths.grid}"/></svg>`;
 document.querySelectorAll('[data-icon]').forEach(e => e.innerHTML = icon(e.dataset.icon));
-const titles = {overview:'协同工作台',nodes:'算力节点',tasks:'任务中心',experiments:'对比实验',guide:'部署与验证'};
+const titles = {overview:'调度工作台',nodes:'算力节点',tasks:'任务中心',experiments:'对比实验',guide:'部署与验证'};
 const labels = {completed:'已完成',running:'执行中',queued:'待调度',failed:'执行失败',cancelled:'已取消'};
-const policies = {ai:'Qwen AI 调度',smart:'联合调度',fixed:'固定单节点',round_robin:'轮询分配',random:'随机分配'};
+const policies = {adaptive:'自适应',shortest:'最短队列',ai:'Qwen AI 调度',smart:'联合调度',fixed:'固定单节点',round_robin:'轮询分配',random:'随机分配'};
 let state = null, current = 'overview', simulation = null, scenario = 'normal', taskFilter = 'all', taskSearch = '', lastError = false, fetching = false;
 let toastTimer;
 let taskSort = 'newest', lastSyncAt = null, connectionError = '', authRequired = false, experimentsError = '', experimentsLoading = false;
@@ -296,16 +296,6 @@ const percent = x => x == null ? '—' : `${(x*100).toFixed(1)}%`;
 const time = x => new Date(x*1000).toLocaleTimeString('zh-CN',{hour12:false});
 function badge(node) { return `<span class="badge ${!node.online?'offline':node.draining?'warn':node.busy_task?'busy':''}"><i></i>${!node.online?'已离线':node.draining?'已暂停':node.busy_task?'执行中':'在线空闲'}</span>`; }
 function heading(title,desc='',actions=true) { return `<section class="page-heading"><div><h1>${title}</h1>${desc?`<p>${desc}</p>`:''}</div>${actions?`<div class="heading-actions"><button class="button secondary" data-action="export">${icon('download')} 导出记录</button><button class="button primary" data-action="create">${icon('plus')} 创建任务</button></div>`:''}</section>`; }
-function metrics() {
- const active=state.nodes.filter(n=>n.online),m=state.metrics;
- const values=[active.length,m.completed,m.mean_ms,m.deadline_rate==null?null:m.deadline_rate*100],formats=['integer','integer','decimal','percent'];
- const cards=[['nodes','在线节点',active.length,'个',`${state.nodes.filter(n=>n.online&&n.mode==='remote_host').length} 个远程终端`,'实时节点心跳'],['layers','已完成任务',m.completed,'项',`${state.counts.running} 项正在执行`,`${state.counts.queued} 项等待调度`],['clock','平均耗时',m.mean_ms==null?'—':fmt(m.mean_ms,1),'ms','服务端提交至结果接收','应用层指标 · 非无线时延'],['shield','按时完成率',percent(m.deadline_rate),'',`${m.total} 项已提交任务`,'待完成与失败均计入分母']];
- return `<section class="metrics" aria-label="实时指标">${cards.map((c,i)=>`<article data-key="metric-${i}" data-tone="${['blue','violet','amber','rose'][i]}" class="metric ${i===3?'highlight':''}"><div class="metric-top">${c[1]}<span class="metric-icon">${icon(c[0])}</span></div><div class="metric-value" aria-label="${esc(c[2]+' '+c[3])}"><span class="metric-number" aria-hidden="true" data-value="${values[i]??''}" data-format="${formats[i]}">${c[2]}</span><small aria-hidden="true">${c[3]}</small></div><div class="metric-foot"><b>${c[4]}</b></div></article>`).join('')}</section>`;
-}
-function heroArt() {
- return `<div class="hero-art" aria-hidden="true"><svg viewBox="0 0 340 180" fill="none"><defs><pattern id="hero-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" stroke="#7b9bce" stroke-opacity=".1" stroke-width=".6"/></pattern><linearGradient id="chip-fill" x1="143" y1="46" x2="204" y2="112" gradientUnits="userSpaceOnUse"><stop stop-color="#365d9c"/><stop offset="1" stop-color="#1d355a"/></linearGradient></defs><rect x="10" y="4" width="320" height="166" fill="url(#hero-grid)"/><path d="M60 54H111L156 87M279 47H241L193 87M278 136H239L192 103M61 134H110L156 103" stroke="#759bdb" stroke-opacity=".5" stroke-width="1.2"/><path class="hero-flow" d="M60 54H111L156 87M279 47H241L193 87M278 136H239L192 103" stroke="#8eb8ff" stroke-opacity=".7" stroke-width="1.2" stroke-dasharray="3 18"/><path d="m143 63 31-18 32 18v45l-32 19-31-19z" fill="#6f9fe0" fill-opacity=".08" stroke="#6494dd" stroke-opacity=".3"/><circle class="hero-chip-ring" cx="174" cy="87" r="39" stroke="#8eb5fa" stroke-width=".7"/><rect class="hero-chip" x="148" y="61" width="52" height="52" rx="12" fill="url(#chip-fill)" stroke="#91b7f1" stroke-opacity=".7"/><path d="M165 77h18v19h-18zM160 82h5m18 0h5m-28 9h5m18 0h5m-18-19v5m8-5v5m-8 19v5m8-5v5" stroke="#b5d2ff" stroke-width="1.6"/><g fill="#1a2a44" stroke="#5b79a8" stroke-opacity=".7"><rect x="38" y="34" width="42" height="36" rx="8"/><rect x="258" y="27" width="42" height="36" rx="8"/><rect x="258" y="118" width="42" height="36" rx="8"/><rect x="38" y="117" width="42" height="36" rx="8"/></g><g stroke="#a2c0ef" stroke-width="1.2"><path d="M49 44h20v13H49zm10 13v4m-5 0h10M269 37h20v5h-20zm0 9h20v5h-20zM269 128h20v13h-20zm10 13v4m-5 0h10M49 127h20v5H49zm0 9h20v5H49z"/></g><g class="hero-sparks" fill="#8fb5f7"><circle cx="110" cy="54" r="2.5"/><circle cx="240" cy="136" r="2.5"/><circle cx="300" cy="45" r="2"/></g><g fill="#849fc7" font-family="Consolas,monospace" font-size="7" letter-spacing="1.2"><text x="136" y="145">COORDINATOR</text><text x="36" y="21">EXECUTION NODES</text></g></svg></div>`;
-}
-
 function topologyTasks(node) {
  const reported=state.topology?.node_tasks?.[node.id];
  if(reported) return reported;
@@ -350,35 +340,94 @@ function taskTable(tasks, title='最近任务', all=false) {
 function exampleNodes() {
  return state?.nodes.filter(n=>n.online&&!n.draining&&n.trusted)||[];
 }
+const reasons = {
+ offline:'节点离线', paused:'暂停接单', untrusted:'未获信任', memory:'内存不足', unsupported:'不支持此任务',
+ not_fixed:'非指定节点', low_overhead:'直接按成本选点', idle_within_margin:'优先空闲槽，差距在 18 ms 内',
+ model_disabled:'模型未启用', decision_wait_budget:'规划等待超时', TimeoutError:'模型超时',
+ ValueError:'模型响应无效', URLError:'模型连接失败', snapshot_changed:'规划时节点或任务变化',
+ invalid_proposal:'候选方案无效', insufficient_gain:'计入规划开销后收益不足',
+ node_no_longer_eligible:'原节点已不可用', model_assignment:'采用模型方案', model_revision:'模型修订',
+ constraint_repair:'约束修正', busy_node_rebalanced:'繁忙节点改派', smart:'预计最早完成',
+ fixed:'固定节点', round_robin:'依次轮询', random:'随机分配', shortest:'最短队列'
+};
+const phases = {running:'执行中',completed:'完成',expired:'租约到期',error:'执行错误',cancelled:'取消',restart:'协调器重启'};
+const phaseClass = s=>s==='running'?'live':s==='completed'?'done':s==='cancelled'?'stop':'fault';
+let horizon=60;
+function executionChart(activity) {
+ const now=state.server_time, from=now-horizon;
+ const lanes=new Map();
+ for(const node of state.nodes) {
+  for(let i=0;i<(node.capacity||1);i++) lanes.set(node.id+'/'+i,{node,slot:i,items:[]});
+ }
+ for(const e of activity.timeline) {
+  if((e.end??now)<from||e.start>now) continue;
+  lanes.get(e.worker+'/'+e.slot)?.items.push(e);
+ }
+ const ruler = Array.from({length:5},(_,i)=>`<span>${time(from+horizon*i/4)}</span>`).join('');
+ function bar(e) {
+  const x=Math.max(0,(e.start-from)/horizon*100);
+  const width=Math.max(0,((e.end??now)-Math.max(from,e.start))/horizon*100);
+  const hint=`${e.id} · 第 ${e.attempt} 次 · ${phases[e.state]} · ${time(e.start)} 至 ${e.end?time(e.end):'现在'}`;
+  return `<button class="run-bar ${phaseClass(e.state)}" data-detail="${esc(e.id)}" aria-label="${esc(hint)}" title="${esc(hint)}" style="left:${x}%;width:${width}%">${width>17?esc(e.id.slice(0,6)):''}</button>`;
+ }
+ return `<section class="ops-chart" aria-label="执行甘特图">
+  <header><h2>执行时间线</h2><div class="range-options">${[30,60,300].map(t=>`<button data-range="${t}" aria-pressed="${t===horizon}">${t<60?t+' 秒':t/60+' 分钟'}</button>`).join('')}</div></header>
+  <div class="ops-key"><span class="live">执行中</span><span class="done">已完成</span><span class="fault">异常</span><span class="stop">已取消</span></div>
+  <div class="ops-axis"><span>节点 / 槽位</span><div>${ruler}</div></div>
+  <div class="lane-list">${[...lanes.values()].map(({node,slot,items})=>`<div class="lane" data-key="lane-${esc(node.id)}-${slot}">
+   <div title="${esc(node.name)}"><b>${esc(node.name)}</b><small>${!node.online?'离线':node.draining?'暂停':'槽 '+(slot+1)}</small></div>
+   <div class="lane-track">${items.map(bar).join('')}</div></div>`).join('')||'<div class="ops-empty">还没有节点接入，请先启动执行端。</div>'}</div>
+  <footer><span>${activity.timeline.length?'包含在途与最近 80 次已结束的执行':'暂无执行记录'}</span><a href="#nodes">管理节点</a></footer>
+ </section>`;
+}
+
+function attention(title,rows,total,empty) {
+ return `<section class="ops-list"><header><h2>${title}</h2><strong>${total}</strong></header>
+  <div>${rows.map(t=>`<button data-detail="${esc(t.id)}">
+   <code>${esc(t.id)}</code><span>${esc(policies[t.policy])}</span>
+   <b>${t.status==='queued'?fmt(Math.max(0,state.server_time-t.created_at))+' 秒':t.status==='failed'?'失败':t.attempts+' 次执行'}</b>
+  </button>`).join('')||`<p class="ops-empty">${empty}</p>`}</div></section>`;
+}
+
 function overview() {
- const online=state.nodes.filter(node=>node.online);
- const busy=online.reduce((sum,node)=>sum+Object.keys(node.active_tasks||{}).length,0);
- const slots=online.reduce((sum,node)=>sum+(node.capacity||1),0);
- const ready=exampleNodes().length>0;
- const example=state.tasks.find(task=>task.id===lastExampleId);
- const recent=state.events.slice(0,3).map(event=>`<div class="event-item" data-key="event-${esc(event.at+'-'+event.message)}"><span>${esc(event.message)}</span><time>${time(event.at)}</time></div>`).join('');
- const uses=[['inspection','整理巡检记录','把现场记录变成待办清单','check'],
-  ['log_analysis','从日志找故障','定位出错服务和异常原行','activity'],
-  ['document_search','从文档找答案','用关键词找到原文和行号','book'],
-  ['archive','分享文件前先脱敏','遮盖敏感内容，下载处理后的副本','shield']];
- const templates=uses.map(([kind,label,detail,symbol])=>`<button type="button" data-template="${kind}">
-  <span class="work-use-icon">${icon(symbol)}</span><span><b>${label}</b><small>${detail}</small></span>${icon('arrow')}
- </button>`).join('');
- return heading('协同工作台')+
- `<section class="hero"><div class="hero-grid-motion" aria-hidden="true"></div><div class="hero-scan" aria-hidden="true"></div><div class="hero-particles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-  <div class="hero-copy"><h2>把任务交给合适的电脑</h2><p>试着分类一句话，看看是哪台电脑处理的。</p>
-   <div class="hero-bottom">
-    <button id="tour-example" class="button primary" type="button" data-action="try-example" ${ready?'':'disabled'}>试跑一条示例</button>
-    <button class="hero-action" type="button" data-action="demo">批量演示 ${icon('arrow')}</button>
-    ${example?`<button class="hero-action" type="button" data-detail="${esc(example.id)}">查看上次示例</button>`:''}
+ const online=state.nodes.filter(n=>n.online);
+ const busy=online.reduce((n,x)=>n+Object.keys(x.active_tasks||{}).length,0);
+ const slots=online.reduce((n,x)=>n+(x.capacity||1),0);
+ const activity=state.activity||{waiting:[],issues:[],timeline:[],issue_count:0};
+ const values=[['在线节点',online.length+' / '+state.nodes.length],['执行槽占用',busy+' / '+slots],
+  ['等待调度',state.counts.queued],['执行失败',state.counts.failed],['完成时延 P95',ms(state.metrics.p95_ms)]];
+ return heading('调度工作台')+`<div class="ops">
+  <dl class="ops-stats">${values.map(([l,v])=>`<div><dt>${l}</dt><dd>${v}</dd></div>`).join('')}</dl>
+  <div class="ops-layout">${executionChart(activity)}
+   <div class="ops-side">
+    ${attention('等待队列',activity.waiting,state.counts.queued,'没有等待中的任务')}
+    ${attention('失败与重试',activity.issues,activity.issue_count,'暂无失败或重试记录')}
    </div>
-   ${ready?'':'<a class="hero-readiness" href="#nodes">暂无可接收任务的电脑 · 查看节点 ↗</a>'}
-  </div>${heroArt()}
- </section>`+`<section class="workload-choices" aria-labelledby="other-tasks-title"><h2 id="other-tasks-title">用自己的数据做什么</h2><div>${templates}</div></section>`+metrics()+topology()+
- `<div class="dashboard-grid">
-  <div>${taskTable(state.tasks.slice(0,5))}</div>
-  <section class="panel secondary-panel dashboard-activity"><h3>最近动态</h3><div class="progress-row"><span>执行槽占用</span><span>${busy} / ${slots}</span></div><div class="progress-track"><div class="progress-fill" style="--progress:${slots?busy/slots*100:0}%"></div></div><div class="event-list">${recent||'<p class="fine-label">暂无活动</p>'}</div></section>
- </div>`+notice();
+  </div></div>`+taskTable(state.tasks.slice(0,5))+topology()+notice();
+}
+
+function candidates(rows,worker) {
+ if(!rows?.length) return '<p>暂无候选节点</p>';
+ return `<div class="route-scroll"><table class="route-table"><caption>候选节点估算 · 毫秒</caption>
+ <thead><tr><th>节点</th><th>排队</th><th>传输</th><th>计算</th><th>开销</th><th>总计</th></tr></thead>
+ <tbody>${rows.map(r=>`<tr class="${r.node===worker?'picked':''}"><th>${esc(r.node)}${r.node===worker?' · 选中':''}</th>${r.excluded?
+  `<td colspan="5">${esc(reasons[r.excluded]||r.excluded)}</td>`:
+   ['queue_ms','transfer_ms','compute_ms','overhead_ms','finish_ms'].map(k=>`<td>${r[k]>0&&r[k]<.01?'&lt;0.01':fmt(r[k],2)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function diagnostics(t) {
+ const trace=t.trace||[];
+ if(!trace.length&&!t.dispatch) return '';
+ const history=trace.map(r=>`<li class="${phaseClass(r.state)}">
+  <strong>第 ${r.attempt} 次 · ${esc(r.worker)} / 槽 ${r.slot+1} · ${phases[r.state]}</strong>
+  <time>${time(r.start)} – ${r.end?time(r.end):'现在'}</time>
+  <p>${r.source==='rules_fallback'?'规则回退 · ':''}${esc(reasons[r.reason]||r.reason)}${r.model_ms?' · 模型 '+ms(r.model_ms):''}${r.end?' · 实际占用 '+ms(r.actual_ms):''}</p>
+  ${r.actual_compute_ms!=null?`<p>实测计算 ${ms(r.actual_compute_ms)} · 服务预测偏差 ${r.error_ms>0?'+':''}${ms(r.error_ms)}</p>`:''}
+  ${r.baseline_ms!=null?`<p>整批规则估算 ${ms(r.baseline_ms)} · 模型含规划 ${ms(r.proposal_ms)}</p>`:''}
+  ${candidates(r.candidates,r.worker)}</li>`).join('');
+ return `<section class="route-detail"><h3>调度与重试记录</h3>
+ <ol>${history}</ol>${t.dispatch?candidates(t.dispatch.candidates):''}
+ <small>传输按配置带宽估算。排队、计算和开销为预测值，执行时间由协调器记录。</small></section>`;
 }
 function notice() {
  return `<details class="scope-notes"><summary>${icon('info')}环境与指标口径</summary><p>${state.measurement==='application_loopback'?'当前为同机进程演示。':'当前包含远程节点，请核实物理设备。'}业务演示采用合成数据，当前未接入 6G。任务完成不等于结果正确性验收。</p><p>HTTP 往返包含软件处理；配置带宽未经测量。完成时延按协调端提交至接收结果计算；按时完成率以全部提交任务为分母，包含未完成和失败任务。</p></details>`;
@@ -629,11 +678,11 @@ const progressStages = {
 function schedulingProgress(t) {
  const status=t.status, terminal=['completed','failed','cancelled'].includes(status);
  const worker=state?.nodes.find(node=>node.id===t.worker_id)?.name || t.worker_id;
- const assigned=Boolean(t.started_at && t.worker_id && status!=='queued');
+ const assigned=Boolean(t.started_at && (t.worker_id||t.trace?.length) && status!=='queued');
  const running=status==='running';
  const steps=[
   ['提交','done',time(t.created_at)],
-  ['分配电脑',assigned?'done':terminal?'waiting':'active',assigned?worker:'等候接单'],
+  ['分配电脑',assigned?'done':terminal?'waiting':'active',assigned?(worker||t.trace.at(-1).worker):'等候接单'],
   ['处理内容',status==='completed'?'done':terminal&&assigned?'stopped':running?'active':'waiting',assigned?time(t.started_at):'尚未开始'],
   ['返回结果',status==='completed'?'done':terminal?'stopped':'waiting',status==='completed'?time(t.finished_at):terminal?labels[status]:'等处理完成']
  ];
@@ -661,6 +710,7 @@ function taskDetailHTML(t) {
  const terminal=['completed','failed','cancelled'].includes(t.status);
  return `<div class="detail-title"><div><h3>${esc(t.name)}</h3><span class="mono">${esc(t.id)}</span></div><span class="status ${t.status}" aria-live="polite">${statusLabel(t.status)}</span></div>
  ${schedulingProgress(t)}
+ ${diagnostics(t)}
  ${detailError?`<p class="inline-error" role="status">详情更新中断：${esc(detailError)}</p>`:''}
  <div class="task-outcome">${taskOutput(t)}
  <dl class="result-meta"><div><dt>执行电脑</dt><dd>${esc(state?.nodes.find(n=>n.id===t.worker_id)?.name||t.worker_id||'等待分配')}</dd></div><div><dt>从提交到完成</dt><dd>${ms(t.latency_ms)}</dd></div></dl></div>
@@ -826,7 +876,9 @@ document.addEventListener('click',async event=>{
  if(key) {pending.add(key);syncPending();}
  try {
   const action=button.dataset.action;
+  if(button.dataset.range) {horizon=Number(button.dataset.range);render();}
   if(action==='start-tour') FirstRun.start();
+  if(action==='demo'||action==='try-example') $('#getting-started').open=false;
   if(button.dataset.topologyNode) {selectedTopologyNode=button.dataset.topologyNode;render();}
   if(button.dataset.guideStep) {guideStep=Number(button.dataset.guideStep);render();}
   if(action==='create') {if(FirstRun.is('tasks')) FirstRun.stop(false);openCreate();}
@@ -957,7 +1009,12 @@ function navigate() {
 window.addEventListener('hashchange',navigate);
 window.addEventListener('online',()=>void refresh(true));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) void refresh(true);});
-setInterval(()=>$('#clock').textContent=new Date().toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'})+' · '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}),1000);
+function updateClock() {
+ const now=new Date();
+ $('#clock').textContent=now.toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'})+' · '+now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+}
+updateClock();
+setInterval(updateClock,1000);
 const clickControls = 'button, a[href], summary, [role="button"]';
 const AudioFeedback = (() => {
  let context;
@@ -1242,6 +1299,7 @@ const FirstRun = (() => {
  }
  function stop(restore = true) {
   step = null;
+  $('#getting-started').open=false;
   target = null;
   phrase = '';
   clearInterval(speechTimer);
@@ -1251,7 +1309,7 @@ const FirstRun = (() => {
   ButtonHints.clear();
   hideFloating(layer);
   document.body.append(layer);
-  if (restore) (dialog.open ? $('.icon-button',dialog) : $('#npc-start')).focus({preventScroll:true});
+  if (restore) (dialog.open ? $('.icon-button',dialog) : $('#getting-started summary')).focus({preventScroll:true});
  }
  layer.addEventListener('click',event => {
   const action = event.target.closest('[data-npc]')?.dataset.npc;
@@ -1293,4 +1351,7 @@ const FirstRun = (() => {
  };
 })();
 
+document.addEventListener('click',e=>{
+ if(!e.target.closest('#getting-started')&&!FirstRun.is('sample')) $('#getting-started').open=false;
+});
 navigate();refresh(true);setInterval(refresh,1500);
