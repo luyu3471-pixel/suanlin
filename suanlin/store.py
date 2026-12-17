@@ -45,6 +45,11 @@ class Store:
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, kind TEXT, message TEXT);
         """)
         self.tasks = {r["id"]: json.loads(r["body"]) for r in self.db.execute("SELECT * FROM tasks")}
+        self.shards = {}
+        for task in self.tasks.values():
+            part = (task['payload'].get('workload') or {}).get('shard')
+            if part:
+                self.shards[part['job'], part['index']] = task['id']
         self.workers = {r["id"]: json.loads(r["body"]) for r in self.db.execute("SELECT * FROM workers")}
         self.turn = 0
         self.plan_revision = max((t.get('scheduler_decision',{}).get('plan_revision',0) for t in self.tasks.values()),default=0)
@@ -58,7 +63,10 @@ class Store:
             if t['status'] in ('queued','running'):
                 t.pop('scheduler_decision',None)
             if t["status"] == "running":
-                t.update(status="queued", lease=None, worker_id=None)
+                exhausted = t["attempts"] >= MAX_ATTEMPTS
+                t.update(status="failed" if exhausted else "queued", lease=None, worker_id=None,
+                         finished_at=time.time() if exhausted else None,
+                         error="协调器重启，重试次数已耗尽" if exhausted else None)
                 self.save("tasks", t)
         token_file = self.directory / "access_token"
         if not token_file.exists():
@@ -103,8 +111,6 @@ class Store:
 
     def submit(self, data):
         with self.lock:
-            if len(self.tasks) >= 20000:
-                raise InputError("任务存储达到 20000 条上限，请使用新数据目录")
             name = data.get("name", "办公巡检事件分类")
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
                 raise InputError("任务名称长度应为 1 到 80 字")
@@ -118,6 +124,16 @@ class Store:
                 raise InputError("无效的调度策略或数据范围")
             if workload and 'input' in workload and privacy != 'local_only':
                 raise InputError('文件任务仅分配给可信执行电脑')
+            part = (workload or {}).get('shard')
+            if part:
+                previous = self.shards.get((part['job'], part['index']))
+                if previous:
+                    existing = self.tasks[previous]
+                    if existing['payload']['workload']['shard'] != part:
+                        raise InputError('同一分片的元数据冲突')
+                    return self.public_task(existing, True)
+            if len(self.tasks) >= 20000:
+                raise InputError("任务存储达到 20000 条上限，请使用新数据目录")
             loops = number(data.get("compute_loops", 0), "负载循环", 0, 2000000)
             if not isinstance(loops, int):
                 raise InputError("负载循环应为整数")
@@ -135,6 +151,8 @@ class Store:
                  "payload_bytes": len(json.dumps(payload, ensure_ascii=False).encode()), "status": "queued", "attempts": 0,
                  "worker_id": None, "lease": None, "result": None, "error": None, "fixed_worker_id": fixed_worker}
             self.tasks[t["id"]] = t
+            if part:
+                self.shards[part['job'], part['index']] = t['id']
             self.save("tasks", t)
             self.event("task", f"任务 {t['id']} 已入队，{POLICIES[policy]}")
             self.changed.notify_all()
@@ -171,6 +189,7 @@ class Store:
             if not isinstance(kinds,list) or any(k not in KINDS for k in kinds): raise InputError('Invalid workload capability')
             n['workload_kinds']=sorted(set(kinds))
             n['file_workloads'] = data.get('file_workloads') is True
+            n['log_shards'] = data.get('log_shards') is True
             if previous and previous.get('host') == host and previous.get('capacity', 1) == capacity:
                 for key in ('business_ms_per_unit', 'text_ms_per_unit', 'hash_ms_per_unit', 'overhead_ms'):
                     if key in previous: n[key] = previous[key]
@@ -206,10 +225,13 @@ class Store:
             active = data.get('active_tasks', [{'id': data.get('active_task'), 'lease': data.get('lease')}])
             if not isinstance(active, list) or len(active) > 32 or any(not isinstance(x, dict) for x in active):
                 raise InputError('无效的活跃任务列表')
+            now = time.time()
             for item in active:
                 t = self.tasks.get(item.get('id'))
+                if t:
+                    self.expire(t, now)
                 if t and t['status'] == 'running' and t.get('worker_id') == n['id'] and item.get('lease') == t['lease']:
-                    t['lease_until'] = time.time() + LEASE_SECONDS
+                    t['lease_until'] = now + LEASE_SECONDS
                     self.save('tasks', t)
             cancel = [{'id':item.get('id'),'lease':item.get('lease')} for item in active
                       if self.tasks.get(item.get('id'),{}).get('status')=='cancelled'
@@ -232,22 +254,27 @@ class Store:
             return {"ok": True, "draining": n["draining"], 'cancel_tasks':cancel}
 
     def recover(self, now):
-        for t in self.tasks.values():
-            if t['status'] == 'cancelled' and now > t.get('lease_until', 0):
-                n = self.workers.get(t.get('worker_id'))
-                if n and t['id'] in n.get('active_tasks', {}):
-                    self.release(n, t['id'])
-            if t["status"] != "running":
-                continue
-            n = self.workers.get(t["worker_id"])
-            if now > t.get("lease_until", 0):
-                if n:
-                    self.release(n, t['id'])
-                t.pop('scheduler_decision', None)
-                t.update(status="queued" if t["attempts"] < MAX_ATTEMPTS else "failed", lease=None, worker_id=None,
-                         error="节点租约到期，任务已重排" if t["attempts"] < MAX_ATTEMPTS else "重试次数已耗尽", finished_at=now if t["attempts"] >= MAX_ATTEMPTS else None)
-                self.save("tasks", t)
-                self.event("recovery", f"任务 {t['id']} 租约到期，状态 {t['status']}")
+        with self.lock:
+            for task in self.tasks.values():
+                self.expire(task, now)
+
+    def expire(self, t, now):
+        """Called under self.lock. The lease interval excludes its end."""
+        if t['status'] not in ('cancelled', 'running') or now < t.get('lease_until', 0):
+            return
+        node = self.workers.get(t.get('worker_id'))
+        if node and t['id'] in node['active_tasks']:
+            self.release(node, t['id'])
+        if t['status'] == 'cancelled':
+            return
+        retry = t['attempts'] < MAX_ATTEMPTS
+        t.pop('scheduler_decision', None)
+        t.pop('progress', None)
+        t.update(status="queued" if retry else "failed", lease=None, worker_id=None,
+                 desired_worker=None, finished_at=None if retry else now,
+                 error="节点租约到期，任务已重排" if retry else "重试次数已耗尽")
+        self.save("tasks", t)
+        self.event("recovery", f"任务 {t['id']} 租约到期，状态 {t['status']}")
 
     def release(self, node, task_id):
         node.setdefault('active_tasks', {}).pop(task_id, None)
@@ -353,6 +380,8 @@ class Store:
             n = self.worker(data)
             n['last_seen'] = time.time()
             t = self.tasks.get(data.get("task_id"))
+            if t:
+                self.expire(t, n['last_seen'])
             if not t or not isinstance(data.get("lease"), str) or t.get("worker_id") != n["id"] or not secrets.compare_digest(t.get("lease") or "", data["lease"]):
                 return {"accepted": False, "reason": "stale_lease"}
             if t["status"] == "cancelled":
@@ -381,6 +410,8 @@ class Store:
                         raise InputError("业务结果与任务不匹配")
                     if provided and spec['kind'] == 'archive':
                         self.archive_bytes(result)
+                    if 'shard' in spec and result['summary'].get('shard') != spec['shard']:
+                        raise InputError('分片标识不匹配')
                 if not (spec and 'input' in spec and spec['kind'] == 'archive'):
                     result.pop('artifact_base64', None)
                 compute_ms = number(result.get("compute_ms"), "计算耗时", 0, 3600000)

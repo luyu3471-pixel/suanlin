@@ -79,7 +79,7 @@ class Worker:
                     try:
                         if not self.session:
                             result = self.post('/api/worker/register', dict(id=self.id, name=self.name,
-                                host=socket.gethostname(), bandwidth_mbps=self.bandwidth, capacity=self.capacity, resources=self.monitor.data, workload_kinds=list(KINDS), file_workloads=True))
+                                host=socket.gethostname(), bandwidth_mbps=self.bandwidth, capacity=self.capacity, resources=self.monitor.data, workload_kinds=list(KINDS), file_workloads=True, log_shards=True))
                             if self.capacity > result.get('capacity', 1):
                                 raise RuntimeError('Upgrade coordinator A before enabling concurrent workers')
                             self.session = result['session']
@@ -92,7 +92,10 @@ class Worker:
                                 try:
                                     message['result'] = future.result()
                                 except Exception as exc:
-                                    message['error'] = str(exc)[:1000]
+                                    message['error'] = str(exc)[:1000] or type(exc).__name__
+                                if 'result' in message and len(json.dumps(message, ensure_ascii=False).encode()) > 1024 * 1024:
+                                    del message['result']
+                                    message['error'] = '结果超过 1 MiB，请减小分片'
                             self.post('/api/worker/result', message)
                             with self.lock:
                                 self.active.pop(task_id, None)

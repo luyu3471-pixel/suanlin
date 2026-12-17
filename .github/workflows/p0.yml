@@ -1,0 +1,28 @@
+name: P0
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  rules:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      SUANLIN_AI_SCHEDULER: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -B -m unittest discover -s tests -v
+      - run: python -B -m tools.p0_bench --sizes 1 --rounds 1 --fault --output tmp/ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0-${{ matrix.os }}
+          path: tmp/ci.json
+          if-no-files-found: ignore

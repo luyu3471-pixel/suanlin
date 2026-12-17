@@ -24,14 +24,28 @@ SEED_TEXTS = (
 )
 
 def validate(spec):
-    if not isinstance(spec, dict) or set(spec)-{'kind','units','seed','input'}:
+    if not isinstance(spec, dict) or set(spec)-{'kind','units','seed','input','shard'}:
         raise ValueError('业务任务输入格式无效')
     kind=spec.get('kind'); units=spec.get('units'); seed=spec.get('seed',2030)
     if kind not in KINDS: raise ValueError('Unknown business workload')
+    if 'shard' in spec and (kind != 'log_analysis' or 'input' not in spec):
+        raise ValueError('仅支持文本日志分片')
     if 'input' in spec:
         source = practical.validate_input(kind, spec['input'])
         units = len(source['files']) if kind == 'document_search' else max(1, len(source['files'][0]['text'].splitlines()))
-        return {'kind':kind,'units':units,'input':source}
+        normalized = {'kind':kind,'units':units,'input':source}
+        if 'shard' in spec:
+            part = spec['shard']
+            file = source['files'][0]
+            if (not isinstance(part, dict) or set(part) != {'job', 'index', 'line', 'sha256'}
+                    or not isinstance(part['job'], str) or not re.fullmatch('[a-f0-9]{32}', part['job'])
+                    or type(part['index']) is not int or not 0 <= part['index'] < 20000
+                    or type(part['line']) is not int or part['line'] < 1
+                    or file['name'] != 'part.log'
+                    or hashlib.sha256(file['text'].encode()).hexdigest() != part['sha256']):
+                raise ValueError('无效的日志分片或内容摘要')
+            normalized['shard'] = part
+        return normalized
     low,high=LIMITS[kind]
     if isinstance(units,bool) or not isinstance(units,int) or not low<=units<=high:
         raise ValueError(f'{kind} units must be {low}..{high}')
@@ -92,14 +106,17 @@ def document_search(spec, progress=None):
     return {'documents':len(documents),'vocabulary':len(df),'queries':len(queries),'rankings':rankings}
 
 def archive(spec, progress=None):
+    content = hashlib.sha256()
     compressor=zlib.compressobj(9);digest=hashlib.sha256();raw_bytes=compressed_bytes=0
     for index, row in enumerate(generate_records(spec)):
         if progress and index%1000==0: progress('archive',index,spec['units'])
         row['user']='user-redacted'
         raw=(json.dumps(row,ensure_ascii=False,sort_keys=True)+'\n').encode()
+        content.update(raw)
         raw_bytes+=len(raw);block=compressor.compress(raw);compressed_bytes+=len(block);digest.update(block)
     block=compressor.flush();compressed_bytes+=len(block);digest.update(block)
     return {'records':spec['units'],'uncompressed_bytes':raw_bytes,'compressed_bytes':compressed_bytes,
+            'content_sha256':content.hexdigest(),
             'compression_ratio':round(compressed_bytes/raw_bytes,6),'archive_sha256':digest.hexdigest(),
             'artifact_retained':False,'purpose':'redact + compress + integrity validation; benchmark discards archive bytes'}
 
@@ -111,6 +128,9 @@ def run(spec, progress=None):
         report = progress or (lambda stage, done, total: None)
         if kind == 'archive':
             summary, artifact = practical.redact(spec['input'], report)
+        elif 'shard' in spec:
+            summary = practical.analyze(spec['input'], report, partial=True)
+            summary['shard'] = spec['shard']
         else:
             handler = practical.analyze if kind == 'log_analysis' else practical.search
             summary = handler(spec['input'], report)

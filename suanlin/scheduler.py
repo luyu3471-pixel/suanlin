@@ -127,6 +127,8 @@ def node_block_reason(task, node):
         return 'untrusted'
     spec = task.get('payload',{}).get('workload')
     if spec:
+        if 'shard' in spec and not node.get('log_shards'):
+            return 'unsupported'
         if spec['kind'] not in node.get('workload_kinds',[]) or ('input' in spec and not node.get('file_workloads')):
             return 'unsupported'
         available = node.get('resources',{}).get('memory_available_gib')

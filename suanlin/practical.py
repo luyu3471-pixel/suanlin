@@ -142,7 +142,7 @@ def _log_rows(file):
         yield line_no, row, str(message) if message else line
 
 
-def analyze(source, progress):
+def analyze(source, progress, *, partial=False):
     file = source['files'][0]
     counts, alerts, groups, latencies, examples = Counter(), Counter(), Counter(), [], []
     records = abnormal = 0
@@ -164,7 +164,7 @@ def analyze(source, progress):
         terms = {word.casefold() for word in ALERT.findall(message)}
         if terms or level in ('error','fatal','warn','warning','critical') or (status is not None and 400 <= status <= 599):
             abnormal += 1
-            alerts.update(terms or {level or ('HTTP '+str(status))})
+            alerts.update(sorted(terms) or [level or ('HTTP '+str(status))])
             service = SERVICE.search(message)
             group = str(_value(row, 'service','device','host','component','服务','设备') or (service[1] if service else ''))[:100]
             if group:
@@ -174,6 +174,14 @@ def analyze(source, progress):
     if not records:
         raise ValueError('文件里没有可以分析的日志记录')
     progress('read_logs',total,total)
+    if partial:
+        return {'records': records, 'abnormal': abnormal, 'status_counts': dict(counts),
+                'alerts': dict(alerts), 'groups': dict(groups), 'latencies': latencies,
+                'examples': examples}
+    return log_summary(records, abnormal, counts, alerts, groups, latencies, examples)
+
+
+def log_summary(records, abnormal, counts, alerts, groups, latencies, examples):
     latencies.sort()
     return {'records':records,'abnormal':abnormal,'status_counts':dict(sorted(counts.items())),
             'alerts':dict(alerts.most_common(10)),
@@ -328,5 +336,7 @@ def redact(source, progress):
     progress('pack_archive',1,1)
     return ({'records':total,'redactions':dict(counts),'redacted_count':sum(counts.values()),
              'unmatched_fields':sorted(fields-found),'filename':filename,'uncompressed_bytes':len(output),
+             'content_sha256':hashlib.sha256(output).hexdigest(),
+             'archive_sha256':hashlib.sha256(zipped).hexdigest(),
              'compressed_bytes':len(zipped),'artifact_retained':True},
             base64.b64encode(zipped).decode('ascii'))
