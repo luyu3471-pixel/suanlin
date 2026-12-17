@@ -52,9 +52,10 @@ class CapacityTests(unittest.TestCase):
         worker = self.node('a', 2)
         for _ in range(2): self.submit()
         claims = [self.store.poll(worker)['task'] for _ in range(2)]
-        for c in claims: self.store.tasks[c['id']]['lease_until'] = 0
+        before = time.time() + 5
+        for c in claims: self.store.tasks[c['id']]['lease_until'] = before
         self.store.heartbeat(dict(worker, active_tasks=[{'id':c['id'], 'lease':c['lease']} for c in claims]))
-        self.assertTrue(all(self.store.tasks[c['id']]['lease_until'] > time.time() for c in claims))
+        self.assertTrue(all(self.store.tasks[c['id']]['lease_until'] > before for c in claims))
         self.store.cancel(claims[0]['id'])
         self.store.complete(dict(worker, task_id=claims[0]['id'], lease=claims[0]['lease'], result=run_task(claims[0]['payload'])))
         self.assertIn(claims[1]['id'], self.store.workers['a']['active_tasks'])

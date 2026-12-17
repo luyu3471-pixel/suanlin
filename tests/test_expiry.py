@@ -58,6 +58,19 @@ class ExpiryTests(unittest.TestCase):
         self.assertEqual(self.task['status'], 'failed')
         self.assertFalse(self.s.workers['a']['active_tasks'])
 
+    def test_one_heartbeat_only_renews_live_slots(self):
+        self.s.workers['a']['capacity'] = 2
+        other = self.s.submit({'events': ['other']})['id']
+        claim = self.s.poll(self.w)['task']
+        second = self.s.tasks[other]
+        second['lease_until'] = self.end + 1
+        with patch('suanlin.store.time.time', return_value=self.end):
+            self.s.heartbeat(dict(self.w, active_tasks=[
+                dict(id=self.key, lease=self.reply['lease']), dict(id=other, lease=claim['lease'])]))
+        self.assertEqual(self.task['status'], 'queued')
+        self.assertGreater(second['lease_until'], self.end + 1)
+        self.assertEqual(set(self.s.workers['a']['active_tasks']), {other})
+
     def test_last_attempt_restart(self):
         self.task['attempts'] = MAX_ATTEMPTS
         self.s.save('tasks', self.task)
