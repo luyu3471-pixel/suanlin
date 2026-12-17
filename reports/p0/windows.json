@@ -1,0 +1,36 @@
+{
+  "commit": "e17e1d9e12eba83c9602652d50ac6f5f086a8b67",
+  "python": "3.11.9",
+  "zlib": "1.3.1",
+  "fixture": "102f8760a6b0d8ca07337c646caac09b69fc1c1415d9d59cd47315c17a584107",
+  "spec": {
+    "kind": "archive",
+    "seed": 2030,
+    "units": 10000
+  },
+  "synthetic": {
+    "records": 10000,
+    "uncompressed_bytes": 2339302,
+    "compressed_bytes": 182962,
+    "content_sha256": "1c8b52ee7525ef3db8043418e7f0fb07525beaa33600451510d852127626d622",
+    "compression_ratio": 0.078212,
+    "archive_sha256": "e0c191a4e00a8473705574f5fd98cc570452ec19f572158bbdaa0bf34fcfa8e0",
+    "artifact_retained": false,
+    "purpose": "redact + compress + integrity validation; benchmark discards archive bytes"
+  },
+  "zip": {
+    "records": 1,
+    "redactions": {
+      "邮箱": 1,
+      "手机号": 1
+    },
+    "redacted_count": 2,
+    "unmatched_fields": [],
+    "filename": "redacted.txt",
+    "uncompressed_bytes": 36,
+    "content_sha256": "c267ce43bd314b1658158508c5651f8e09967d480349a56b3e8349ab0e48e3ad",
+    "archive_sha256": "c014a0e43dc97e65f39272bd7174150ddf5fa96f9253a03d988bfacc208aa7c8",
+    "compressed_bytes": 151,
+    "artifact_retained": true
+  }
+}

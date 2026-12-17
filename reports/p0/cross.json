@@ -1,0 +1,10 @@
+{
+  "synthetic": {
+    "content_equal": true,
+    "bytes_equal": true
+  },
+  "zip": {
+    "content_equal": true,
+    "bytes_equal": false
+  }
+}
