@@ -20,9 +20,25 @@ jobs:
           python-version: '3.11'
       - run: python -B -m unittest discover -s tests -v
       - run: python -B -m tools.p0_bench --sizes 1 --rounds 1 --fault --output tmp/ci.json
+      - run: python -B -m tools.p0_archive --output tmp/archive.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: p0-${{ matrix.os }}
-          path: tmp/ci.json
-          if-no-files-found: ignore
+          path: |
+            tmp/ci.json
+            tmp/archive.json
+          if-no-files-found: error
+  archive-comparison:
+    needs: rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          path: tmp
+      - run: python -B -m tools.p0_archive --compare tmp/p0-windows-latest/archive.json tmp/p0-ubuntu-latest/archive.json

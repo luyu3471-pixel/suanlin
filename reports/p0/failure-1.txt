@@ -1,0 +1,4 @@
+FAIL: test_multi_lease_heartbeat_cancel_and_recovery (test_capacity.CapacityTests)
+AssertionError: False is not true
+Ran 88 tests in 40.931s
+FAILED (failures=1)

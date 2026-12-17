@@ -1,0 +1,4 @@
+ERROR: test_atomic_commit_rolls_back_on_database_error (test_rolling.RollingTests)
+OSError: [WinError 145] 目录不是空的
+Ran 89 tests in 35.869s
+FAILED (errors=1)
